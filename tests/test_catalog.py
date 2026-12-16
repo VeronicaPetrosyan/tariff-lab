@@ -31,4 +31,4 @@ class CatalogTests(unittest.TestCase):
 
     def test_sevan_plan_exists(self):
         ids = [plan["id"] for plan in get_plans()["plans"]]
-        self.assertIn("sevanx", ids)
+        self.assertIn("sevan", ids)
