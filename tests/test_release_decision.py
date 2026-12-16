@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from release.decision import changed_paths, decide, find_baseline, parse_ai_answer
+from release.decision import changed_paths, decide, find_baseline, parse_ai_answer, reviewer_rule
 
 AUTO = json.dumps({"decision": "auto", "reason": "Label text only."})
 
@@ -44,6 +44,30 @@ class DecisionRules(unittest.TestCase):
     def test_parse_ai_answer(self):
         self.assertEqual(parse_ai_answer(AUTO), ("auto", "Label text only."))
         self.assertIsNone(parse_ai_answer('{"decision": "AUTO", "reason": "x"}'))
+
+
+class ReviewerRule(unittest.TestCase):
+    def env(self, *rules):
+        return {"name": "review-required", "protection_rules": list(rules)}
+
+    def test_user_reviewer_is_verified(self):
+        ok, message = reviewer_rule(self.env(
+            {"type": "branch_policy"},
+            {"type": "required_reviewers", "prevent_self_review": True,
+             "reviewers": [{"type": "User", "reviewer": {"login": "partner"}}]}))
+        self.assertTrue(ok)
+        self.assertIn("partner", message)
+
+    def test_team_reviewer_is_verified(self):
+        ok, _ = reviewer_rule(self.env({"type": "required_reviewers",
+                                        "reviewers": [{"type": "Team", "reviewer": {"slug": "qa"}}]}))
+        self.assertTrue(ok)
+
+    def test_missing_or_empty_rule_stops(self):
+        for environment in (None, {}, self.env(), self.env({"type": "wait_timer", "wait_timer": 5}),
+                            self.env({"type": "required_reviewers", "reviewers": []})):
+            with self.subTest(environment=environment):
+                self.assertFalse(reviewer_rule(environment)[0])
 
 
 class Baseline(unittest.TestCase):

@@ -99,6 +99,57 @@ def baseline_from_github(repo, token, current_run_id):
     return find_baseline(runs.get("workflow_runs", []), jobs, current_run_id)
 
 
+# ---------------------------------------------------------------- environments
+
+REVIEW_ENVIRONMENT = "review-required"
+
+
+def reviewer_rule(environment):
+    """Return (ok, message) for the review-required environment's API object."""
+    if not isinstance(environment, dict):
+        return False, "Environment data is missing or unreadable."
+    for rule in environment.get("protection_rules") or []:
+        if rule.get("type") != "required_reviewers":
+            continue
+        names = []
+        for entry in rule.get("reviewers") or []:
+            who = entry.get("reviewer") or {}
+            names.append(who.get("login") or who.get("slug") or who.get("name") or "?")
+        if names:
+            extra = " (prevent self-review on)" if rule.get("prevent_self_review") else ""
+            return True, f"Required reviewers: {', '.join(names)}{extra}."
+        return False, "Required reviewers rule exists but lists nobody."
+    return False, f"Environment '{environment.get('name', '?')}' has no required reviewers rule."
+
+
+def branch_note(environment):
+    policy = (environment or {}).get("deployment_branch_policy")
+    if not policy:
+        return "Warning: any branch may deploy to this environment; restrict it to main."
+    return "Deployment branches are restricted."
+
+
+def run_check_reviewers():
+    try:
+        environment = github_get(f"/repos/{os.environ['GITHUB_REPOSITORY']}/environments/"
+                                 f"{REVIEW_ENVIRONMENT}", os.environ["GITHUB_TOKEN"])
+    except KeyError as error:
+        ok, message, note = False, f"Missing environment variable {error}.", ""
+    except (OSError, ValueError, urllib.error.URLError) as error:
+        ok, message, note = False, f"Could not read environment '{REVIEW_ENVIRONMENT}': {error}", ""
+    else:
+        ok, message = reviewer_rule(environment)
+        note = branch_note(environment)
+    status = "verified" if ok else "NOT verified - run stopped"
+    print(f"{REVIEW_ENVIRONMENT}: {status}. {message} {note}".strip())
+    append("GITHUB_STEP_SUMMARY", f"### Reviewer rule\n\n`{REVIEW_ENVIRONMENT}`: **{status}**. "
+           f"{message} {note}\n\n")
+    if not ok:
+        print(f"::error::{message}")
+        return 1
+    return 0
+
+
 # ---------------------------------------------------------------- decision
 
 def parse_ai_answer(raw):
@@ -233,6 +284,7 @@ def run_final(state_file, ai_file):
 def main(argv=None):
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="stage", required=True)
+    sub.add_parser("check-reviewers", help="stop unless review-required has required reviewers")
     s = sub.add_parser("scope", help="find baseline, changed paths and AI eligibility")
     s.add_argument("--state", default="decision-state.json")
     s.add_argument("--diff", default="ui.diff")
@@ -240,6 +292,8 @@ def main(argv=None):
     f.add_argument("--state", default="decision-state.json")
     f.add_argument("--ai-response", default="ai.json")
     args = parser.parse_args(argv)
+    if args.stage == "check-reviewers":
+        return run_check_reviewers()
     if args.stage == "scope":
         run_scope(args.state, args.diff)
     else:

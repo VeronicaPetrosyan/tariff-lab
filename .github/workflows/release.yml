@@ -77,6 +77,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Verify reviewer rule on review-required
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -m release.decision check-reviewers
+
       - name: Check scope and baseline (code rules)
         id: scope
         env:
