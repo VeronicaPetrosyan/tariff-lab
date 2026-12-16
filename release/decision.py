@@ -8,7 +8,10 @@ Rules (code always wins over AI):
     valid {"decision": "auto"|"review", "reason": "..."} answer can say auto.
   * Missing, invalid or failed AI answers -> review.
 
-Run in GitHub Actions:  python -m release.decision [--ai-response FILE]
+Run in GitHub Actions:
+  python -m release.decision scope   # baseline, paths, AI eligibility, ui.diff
+  python -m release.ai_review ...    # optional model step (UI-only changes)
+  python -m release.decision final   # final decision, job outputs, summary
 """
 import argparse
 import json
@@ -170,11 +173,12 @@ def append(env_name, text):
             handle.write(text)
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--ai-response", help="file holding the AI reviewer's JSON answer")
-    args = parser.parse_args(argv)
+def ui_diff(base, head, cwd=None):
+    """Diff of the AI-eligible files only: the only thing the model ever sees."""
+    return git("diff", "--no-ext-diff", "--no-color", base, head, "--", *sorted(AI_ELIGIBLE), cwd=cwd)
 
+
+def run_scope(state_file, diff_file):
     candidate = os.environ.get("GITHUB_SHA") or git("rev-parse", "HEAD").strip()
     baseline, paths, note = None, [], ""
     try:
@@ -191,19 +195,55 @@ def main(argv=None):
     except (OSError, ValueError, RuntimeError, urllib.error.URLError) as error:
         note = f"Could not determine the published baseline: {error}"
 
+    eligible, reason = scope(baseline, paths)
+    if eligible:
+        with open(diff_file, "w", encoding="utf-8") as handle:
+            handle.write(ui_diff(baseline, candidate))
+    state = {"baseline": baseline, "candidate": candidate, "paths": paths,
+             "ai_eligible": eligible, "note": note}
+    with open(state_file, "w", encoding="utf-8") as handle:
+        json.dump(state, handle)
+    print(json.dumps({**state, "scope_reason": reason}, indent=2))
+    append("GITHUB_OUTPUT", f"ai_eligible={'true' if eligible else 'false'}\n")
+
+
+def run_final(state_file, ai_file):
+    try:
+        with open(state_file, encoding="utf-8") as handle:
+            state = json.load(handle)
+    except (OSError, ValueError):
+        state = {"baseline": None, "candidate": os.environ.get("GITHUB_SHA", "unknown"),
+                 "paths": [], "note": "Scope step produced no state."}
     ai_raw = None
-    if args.ai_response and os.path.exists(args.ai_response):
-        with open(args.ai_response, encoding="utf-8") as handle:
+    if ai_file and os.path.exists(ai_file):
+        with open(ai_file, encoding="utf-8") as handle:
             ai_raw = handle.read()
 
+    baseline, candidate, paths = state.get("baseline"), state.get("candidate"), state.get("paths", [])
     result = decide(baseline, paths, ai_raw)
-    if note and not baseline:
-        result["reason"] = f"{note} {result['reason']}"
+    if state.get("note") and not baseline:
+        result["reason"] = f"{state['note']} {result['reason']}"
 
     print(json.dumps({"baseline": baseline, "candidate": candidate, "paths": paths, **result}, indent=2))
     append("GITHUB_OUTPUT", "".join(f"{k}={result[k]}\n" for k in ("decision", "decided_by"))
            + f"baseline={baseline or ''}\n")
     append("GITHUB_STEP_SUMMARY", summary_markdown(baseline, candidate, paths, result))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="stage", required=True)
+    s = sub.add_parser("scope", help="find baseline, changed paths and AI eligibility")
+    s.add_argument("--state", default="decision-state.json")
+    s.add_argument("--diff", default="ui.diff")
+    f = sub.add_parser("final", help="combine code rules with the AI answer")
+    f.add_argument("--state", default="decision-state.json")
+    f.add_argument("--ai-response", default="ai.json")
+    args = parser.parse_args(argv)
+    if args.stage == "scope":
+        run_scope(args.state, args.diff)
+    else:
+        run_final(args.state, args.ai_response)
     return 0
 
 
