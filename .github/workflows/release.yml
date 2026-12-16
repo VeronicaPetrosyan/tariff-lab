@@ -53,3 +53,32 @@ jobs:
         uses: actions/upload-pages-artifact@v4
         with:
           path: dist/
+
+  release-decision:
+    name: Release decision
+    needs: test-and-build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      decision: ${{ steps.decide.outputs.decision }}
+      decided_by: ${{ steps.decide.outputs.decided_by }}
+      baseline: ${{ steps.decide.outputs.baseline }}
+    steps:
+      - name: Check out full history
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Decide release path
+        id: decide
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -m release.decision
