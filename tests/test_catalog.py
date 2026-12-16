@@ -28,3 +28,7 @@ class CatalogTests(unittest.TestCase):
             for plan in get_plans()["plans"]:
                 self.assertTrue((site / (plan["id"] + ".svg")).is_file())
             self.assertFalse((site / "db").exists())
+
+    def test_sevan_plan_exists(self):
+        ids = [plan["id"] for plan in get_plans()["plans"]]
+        self.assertIn("sevanx", ids)
